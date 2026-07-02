@@ -1,0 +1,5 @@
+# Dependencias necesarias SOLO para empaquetar el backend como ejecutable
+# (Fase 9 del plan). No hace falta instalarlas en desarrollo normal.
+#
+# pip install -r requirements-build.txt
+pyinstaller>=6.10

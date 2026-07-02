@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+
+# Python
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Datos locales de la app (modelos descargados, proyectos, temp)
+.subforge/
+subforge_data/

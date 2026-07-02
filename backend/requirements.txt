@@ -1,0 +1,45 @@
+# NOTA IMPORTANTE SOBRE LA VERSION DE PYTHON:
+# Este proyecto depende de librerias de IA (faster-whisper -> ctranslate2,
+# y mas adelante torch/paddlepaddle) que son paquetes compilados y suelen
+# tardar meses en publicar wheels para versiones nuevas de Python.
+# Se recomienda Python 3.11 o 3.12. Python 3.13+ puede fallar al instalar
+# estas dependencias aunque las "normales" (fastapi, pydantic...) sí instalen.
+# scripts\install.bat detecta esto automaticamente e intenta usar una
+# version compatible si la tienes instalada junto a la mas nueva.
+
+# --- Núcleo del backend ---
+fastapi==0.115.0
+
+uvicorn[standard]==0.30.6
+python-multipart==0.0.9
+websockets==13.1
+pydantic==2.9.2
+loguru==0.7.2
+sqlalchemy==2.0.35
+
+# --- Motor de voz (Fase 1/5) ---
+faster-whisper==1.0.3
+huggingface_hub==0.25.1
+
+# --- Editor de transcripción (Fase 6) ---
+pyspellchecker==0.8.1
+
+# --- Motores de traducción (Fase 7) ---
+transformers==4.44.2
+sentencepiece==0.2.0
+torch>=2.2  # backend de NLLB-200 vía transformers; pip instala la build CPU por defecto
+# argos-translate==1.9.6
+
+# --- OCR (Fase 8) ---
+# paddleocr==2.8.1
+# paddlepaddle==2.6.2
+# easyocr==1.7.1
+
+# --- TTS / doblaje (Fase 15) ---
+# piper-tts==1.2.0
+# TTS==0.22.0
+
+# --- Audio avanzado (Fase 15) ---
+# pyannote.audio==3.3.1
+# noisereduce==3.0.2
+# demucs==4.0.1
