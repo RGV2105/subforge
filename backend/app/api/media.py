@@ -50,6 +50,22 @@ def get_thumbnail(project_id: str, video_id: int):
     return FileResponse(thumbnail_path, media_type="image/jpeg")
 
 
+@router.get("/{video_id}/stream")
+def stream_video(project_id: str, video_id: int):
+    """
+    Sirve el archivo de video original para el reproductor de la Fase 10
+    (Vista previa). `FileResponse` de Starlette soporta pedidos `Range`
+    automáticamente, así que el elemento <video> del navegador puede
+    buscar cualquier punto sin descargar el archivo completo — esencial
+    para no romper con películas de 2+ horas.
+    """
+    try:
+        path = media_service.get_video_file_path(project_id, video_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return FileResponse(path)
+
+
 @router.post("/{video_id}/audio")
 def extract_audio(project_id: str, video_id: int, body: ExtractAudioRequest):
     """

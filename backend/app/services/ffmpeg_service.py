@@ -197,3 +197,248 @@ def _parse_ffmpeg_timestamp(time_str: str) -> float | None:
         return int(h) * 3600 + int(m) * 60 + float(s)
     except (ValueError, AttributeError):
         return None
+
+
+# ---------------------------------------------------------------------
+# Exportación de video con subtítulos incrustados (Fase 11 del plan)
+# ---------------------------------------------------------------------
+
+# Codecs de hardware conocidos, por plataforma: NVENC (NVIDIA, todas),
+# QSV (Intel, todas), AMF (AMD, solo Windows). Se listan todos aquí y se
+# filtran según lo que el build de FFmpeg del usuario realmente soporte
+# (ver `get_available_encoders`) — así en Linux/macOS sin AMF no se
+# ofrece esa opción, y en Windows con GPU dedicada sí aparecen NVENC/QSV.
+KNOWN_ENCODERS: dict[str, dict] = {
+    "libx264":    {"label": "H.264 (CPU)",                "hardware": False},
+    "libx265":    {"label": "H.265 / HEVC (CPU)",          "hardware": False},
+    "h264_nvenc": {"label": "H.264 (NVIDIA NVENC)",        "hardware": True},
+    "hevc_nvenc": {"label": "H.265 / HEVC (NVIDIA NVENC)", "hardware": True},
+    "h264_qsv":   {"label": "H.264 (Intel Quick Sync)",    "hardware": True},
+    "hevc_qsv":   {"label": "H.265 / HEVC (Intel Quick Sync)", "hardware": True},
+    "h264_amf":   {"label": "H.264 (AMD AMF)",             "hardware": True},
+    "hevc_amf":   {"label": "H.265 / HEVC (AMD AMF)",      "hardware": True},
+}
+
+
+def get_available_encoders() -> list[dict]:
+    """
+    Lista los encoders de `KNOWN_ENCODERS` que el binario de FFmpeg
+    instalado realmente trae compilados. Nota: esto NO confirma que el
+    hardware correspondiente esté presente (un FFmpeg puede traer
+    'h264_nvenc' compilado sin que haya una GPU NVIDIA real) — es una
+    limitación inherente a la detección estática. Si un encoder de
+    hardware falla al usarse de verdad, `burn_subtitles` da un mensaje
+    de error claro sugiriendo volver a 'libx264 (CPU)'.
+    """
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        return []
+
+    try:
+        result = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return []
+
+    output = result.stdout
+    return [
+        {"id": name, "label": info["label"], "hardware": info["hardware"]}
+        for name, info in KNOWN_ENCODERS.items()
+        if name in output
+    ]
+
+
+def _quality_args(encoder: str, quality: str) -> list[str]:
+    q = quality if quality in ("low", "medium", "high") else "medium"
+
+    if encoder == "libx264":
+        preset = {"low": "veryfast", "medium": "medium", "high": "slow"}[q]
+        crf = {"low": "28", "medium": "23", "high": "18"}[q]
+        return ["-preset", preset, "-crf", crf]
+
+    if encoder == "libx265":
+        preset = {"low": "veryfast", "medium": "medium", "high": "slow"}[q]
+        crf = {"low": "30", "medium": "26", "high": "20"}[q]
+        return ["-preset", preset, "-crf", crf]
+
+    if encoder in ("h264_nvenc", "hevc_nvenc"):
+        cq = {"low": "32", "medium": "25", "high": "19"}[q]
+        return ["-preset", "p4", "-rc", "vbr", "-cq", cq]
+
+    if encoder in ("h264_qsv", "hevc_qsv"):
+        gq = {"low": "32", "medium": "25", "high": "19"}[q]
+        return ["-global_quality", gq]
+
+    if encoder in ("h264_amf", "hevc_amf"):
+        amf_quality = {"low": "speed", "medium": "balanced", "high": "quality"}[q]
+        return ["-quality", amf_quality]
+
+    return ["-crf", "23"]  # fallback genérico, no debería llegar aquí
+
+
+def _escape_subtitles_filter_path(path: str) -> str:
+    """
+    El filtro `subtitles=` de FFmpeg tiene su propia sintaxis de escape,
+    notoriamente delicada en Windows por los dos puntos de 'C:\\...'.
+    La receta que funciona de forma consistente: usar barras normales en
+    vez de invertidas, y escapar los dos puntos con backslash.
+    """
+    posix_path = path.replace("\\", "/")
+    return posix_path.replace(":", "\\:")
+
+
+def burn_subtitles(
+    video_path: str,
+    subtitle_path: str,
+    output_path: str,
+    encoder: str = "libx264",
+    quality: str = "medium",
+    resolution: str | None = None,
+    duration_hint: float | None = None,
+    on_progress: ProgressCallback | None = None,
+) -> None:
+    """
+    Incrusta (quema) subtítulos directamente en el video de salida,
+    re-codificando con el encoder/calidad/resolución elegidos. A
+    diferencia de la extracción de audio o de frames, esto SÍ requiere
+    decodificar y re-codificar el video completo — es la operación más
+    pesada de todo el pipeline, y puede tardar bastante en videos largos
+    o con encoders de CPU en modo alta calidad.
+    """
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError(FFMPEG_INSTALL_HINT)
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+
+    escaped_sub_path = _escape_subtitles_filter_path(subtitle_path)
+    vf_parts = [f"subtitles=filename='{escaped_sub_path}'"]
+    if resolution:
+        width, height = resolution.split("x")
+        vf_parts.append(f"scale={width}:{height}")
+    vf = ",".join(vf_parts)
+
+    cmd = [
+        ffmpeg, "-y",
+        "-i", video_path,
+        "-vf", vf,
+        "-c:v", encoder,
+        *_quality_args(encoder, quality),
+        "-c:a", "aac", "-b:a", "192k",
+        "-progress", "pipe:1", "-nostats",
+        output_path,
+    ]
+
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    assert process.stdout is not None
+
+    try:
+        for raw_line in process.stdout:
+            line = raw_line.strip()
+            if line.startswith("out_time=") and duration_hint:
+                seconds = _parse_ffmpeg_timestamp(line.split("=", 1)[1])
+                if seconds is not None and on_progress:
+                    pct = min(99.0, (seconds / duration_hint) * 100) if duration_hint > 0 else 0.0
+                    on_progress(pct, f"Exportando video... {int(seconds)}s / {int(duration_hint)}s")
+            elif line == "progress=end":
+                break
+    finally:
+        process.wait()
+
+    if process.returncode != 0:
+        hint = ""
+        if encoder != "libx264":
+            hint = " Si el problema persiste, probá con 'H.264 (CPU)', que siempre funciona sin depender de hardware específico."
+        raise RuntimeError(f"FFmpeg falló exportando el video (código {process.returncode}).{hint}")
+
+    if on_progress:
+        on_progress(100, "Exportación completa.")
+
+    logger.info(f"Video exportado con subtítulos incrustados: {output_path} (encoder={encoder}, calidad={quality})")
+
+
+def split_audio_into_chunks(audio_path: str, output_dir: str, chunk_minutes: float = 10.0) -> list[dict]:
+    """
+    Divide un WAV largo en fragmentos de `chunk_minutes` minutos usando
+    el demuxer `-f segment` de FFmpeg — una sola pasada de lectura, sin
+    re-codificar (`-c copy`), así que es prácticamente instantáneo sin
+    importar cuánto dure el archivo.
+
+    Fase 14 del plan ("Rendimiento"): en vez de pasarle a Faster-Whisper
+    una película entera de una sola vez, se transcribe bloque por bloque
+    de 5 a 15 minutos, lo cual acota el pico de memoria usado por el
+    modelo y permite persistir resultados de forma incremental (el
+    usuario puede empezar a revisar el principio de la transcripción
+    mientras el resto todavía se está procesando).
+
+    Devuelve una lista ordenada de `{"path": ruta_del_bloque, "start_offset": segundos}`.
+    """
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError(FFMPEG_INSTALL_HINT)
+
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    pattern = str(output_path / "chunk_%04d.wav")
+    segment_seconds = max(1, int(chunk_minutes * 60))
+
+    cmd = [
+        ffmpeg, "-y",
+        "-i", audio_path,
+        "-f", "segment",
+        "-segment_time", str(segment_seconds),
+        "-c", "copy",
+        pattern,
+    ]
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg tardó demasiado dividiendo el audio en bloques: {audio_path}") from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(f"No se pudo dividir el audio en bloques: {result.stderr.strip()}")
+
+    chunk_paths = sorted(output_path.glob("chunk_*.wav"))
+    return [
+        {"path": str(chunk_path), "start_offset": i * segment_seconds}
+        for i, chunk_path in enumerate(chunk_paths)
+    ]
+
+
+def extract_frames(video_path: str, output_dir: str, interval_seconds: float = 3.0, max_width: int = 960) -> list[str]:
+    """
+    Extrae un frame cada `interval_seconds` usando el filtro `fps` de
+    FFmpeg — un solo proceso decodifica el video UNA vez y va escribiendo
+    frames a intervalos regulares, en vez de hacer un seek por frame
+    (mucho más lento). Usado por el pipeline de OCR (Fase 8).
+
+    Los frames se redimensionan a `max_width` para acelerar la inferencia
+    de OCR después; no hace falta resolución completa para detectar texto.
+    """
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError(FFMPEG_INSTALL_HINT)
+
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    pattern = str(output_path / "frame_%06d.jpg")
+
+    fps_value = 1.0 / interval_seconds if interval_seconds > 0 else 1.0
+    cmd = [
+        ffmpeg, "-y",
+        "-i", video_path,
+        "-vf", f"fps={fps_value},scale={max_width}:-2",
+        "-qscale:v", "3",
+        pattern,
+    ]
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg tardó demasiado extrayendo frames de: {video_path}") from exc
+
+    if result.returncode != 0:
+        raise RuntimeError(f"No se pudieron extraer frames: {result.stderr.strip()}")
+
+    frames = sorted(output_path.glob("frame_*.jpg"))
+    return [str(f) for f in frames]

@@ -1,15 +1,18 @@
 import { useState } from "react";
-import { Trash2, Film, AudioLines, Loader2, CheckCircle2, ChevronDown } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Trash2, Film, AudioLines, Loader2, CheckCircle2, ChevronDown, Captions, Play, FileVideo } from "lucide-react";
 import { VideoInfo, api, subscribeToJob } from "@/utils/api";
 import { formatDuration, formatFileSize } from "@/utils/format";
 import TranscriptionPanel from "@/components/TranscriptionPanel";
 import TranslationPanel from "@/components/TranslationPanel";
+import OcrPanel from "@/components/OcrPanel";
 
 interface Props {
   projectId: string;
   video: VideoInfo;
   downloadedSpeechModels: string[];
   downloadedTranslationModels: string[];
+  downloadedOcrModels: string[];
   onDelete: (videoId: number) => void;
   onUpdated: () => void;
 }
@@ -21,9 +24,11 @@ export default function VideoCard({
   video,
   downloadedSpeechModels,
   downloadedTranslationModels,
+  downloadedOcrModels,
   onDelete,
   onUpdated,
 }: Props) {
+  const navigate = useNavigate();
   const [showAudioConfig, setShowAudioConfig] = useState(false);
   const [sampleRate, setSampleRate] = useState(video.audio_sample_rate ?? 16000);
   const [channels, setChannels] = useState(video.audio_channels ?? 1);
@@ -172,6 +177,42 @@ export default function VideoCard({
             onUpdated={onUpdated}
           />
         )}
+
+        <OcrPanel
+          projectId={projectId}
+          video={video}
+          downloadedModels={downloadedOcrModels}
+          downloadedTranslationModels={downloadedTranslationModels}
+          onUpdated={onUpdated}
+        />
+
+        <div className="mt-3 border-t border-surface-border pt-3 flex items-center gap-4">
+          <button
+            onClick={() => navigate(`/project/${projectId}/video/${video.id}/preview`)}
+            className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200"
+          >
+            <Play size={13} />
+            Vista previa
+          </button>
+          {(video.segment_count > 0 || video.ocr_detection_count > 0) && (
+            <>
+              <button
+                onClick={() => navigate(`/project/${projectId}/video/${video.id}/subtitles`)}
+                className="flex items-center gap-1.5 text-xs text-accent hover:text-accent-hover"
+              >
+                <Captions size={13} />
+                Generar subtítulos
+              </button>
+              <button
+                onClick={() => navigate(`/project/${projectId}/video/${video.id}/export`)}
+                className="flex items-center gap-1.5 text-xs text-accent hover:text-accent-hover"
+              >
+                <FileVideo size={13} />
+                Exportar video
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

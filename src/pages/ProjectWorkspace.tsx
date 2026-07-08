@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Archive, AlertTriangle } from "lucide-react";
+import { ArrowLeft, Archive, AlertTriangle, Layers } from "lucide-react";
 import { useProjectStore } from "@/store/projectStore";
 import { api, VideoInfo } from "@/utils/api";
 import VideoDropzone from "@/components/VideoDropzone";
@@ -15,6 +15,7 @@ export default function ProjectWorkspace() {
   const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean | null>(null);
   const [downloadedSpeechModels, setDownloadedSpeechModels] = useState<string[]>([]);
   const [downloadedTranslationModels, setDownloadedTranslationModels] = useState<string[]>([]);
+  const [downloadedOcrModels, setDownloadedOcrModels] = useState<string[]>([]);
 
   useEffect(() => {
     if (projectId && activeProject?.project_id !== projectId) {
@@ -45,6 +46,12 @@ export default function ProjectWorkspace() {
         .filter((e) => e.status === "ready" || e.status === "loaded")
         .map((e) => e.engine_id);
       setDownloadedTranslationModels(ids);
+
+      const { engines: ocrEngines } = await api.listEngines("ocr");
+      const ocrIds = ocrEngines
+        .filter((e) => e.status === "ready" || e.status === "loaded")
+        .map((e) => e.engine_id);
+      setDownloadedOcrModels(ocrIds);
     } catch (err) {
       console.error(err);
     }
@@ -102,13 +109,22 @@ export default function ProjectWorkspace() {
             </p>
           </div>
         </div>
-        <button
-          onClick={handleBackup}
-          className="flex items-center gap-2 rounded-lg border border-surface-border bg-surface-raised px-3 py-2 text-sm text-slate-300 hover:border-accent/50 transition-colors"
-        >
-          <Archive size={15} />
-          Crear backup
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => navigate(`/project/${projectId}/batch`)}
+            className="flex items-center gap-2 rounded-lg border border-surface-border bg-surface-raised px-3 py-2 text-sm text-slate-300 hover:border-accent/50 transition-colors"
+          >
+            <Layers size={15} />
+            Procesamiento por lotes
+          </button>
+          <button
+            onClick={handleBackup}
+            className="flex items-center gap-2 rounded-lg border border-surface-border bg-surface-raised px-3 py-2 text-sm text-slate-300 hover:border-accent/50 transition-colors"
+          >
+            <Archive size={15} />
+            Crear backup
+          </button>
+        </div>
       </header>
 
       {backupMsg && (
@@ -165,6 +181,7 @@ export default function ProjectWorkspace() {
                   video={video}
                   downloadedSpeechModels={downloadedSpeechModels}
                   downloadedTranslationModels={downloadedTranslationModels}
+                  downloadedOcrModels={downloadedOcrModels}
                   onDelete={handleDeleteVideo}
                   onUpdated={() => {
                     loadVideos();

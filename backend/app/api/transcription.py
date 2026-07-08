@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.queue.job_manager import job_manager
 from app.services import transcription_service
@@ -14,8 +14,18 @@ router = APIRouter(
 
 
 class TranscribeRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     model_size: str = Field(default="small", description="tiny/base/small/medium/large-v3/large-v3-turbo")
     language: str | None = Field(default=None, description="Código de idioma (ej. 'es'). None = autodetectar.")
+    chunk_minutes: float = Field(
+        default=10.0, ge=5.0, le=15.0,
+        description="Duración de cada bloque en minutos, para videos largos (Fase 14).",
+    )
+    cpu_threads: int = Field(
+        default=0, ge=0,
+        description="Hilos de CPU a usar (0 = automático, dejar que la librería decida).",
+    )
 
 
 class SegmentUpdate(BaseModel):
@@ -46,7 +56,8 @@ def run_transcription(project_id: str, video_id: int, body: TranscribeRequest):
 
     def task(on_progress):
         return transcription_service.transcribe_video(
-            project_id, video_id, body.model_size, body.language, on_progress
+            project_id, video_id, body.model_size, body.language, on_progress,
+            chunk_minutes=body.chunk_minutes, cpu_threads=body.cpu_threads,
         )
 
     job_manager.run_in_background(job, task)

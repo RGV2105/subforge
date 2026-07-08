@@ -34,6 +34,7 @@ class EngineRegistry:
         # el arranque de toda la app — solo ese motor queda "no disponible".
         self._try_register_faster_whisper()
         self._try_register_nllb()
+        self._try_register_easyocr()
         # Los siguientes motores se registran como stubs por ahora
         # (Fase 1 solo implementa Faster-Whisper de verdad; el resto llega
         # en fases posteriores según el plan, pero ya quedan "enchufables").
@@ -73,6 +74,21 @@ class EngineRegistry:
             category=EngineCategory.TRANSLATION,
             factory=lambda: NLLBEngine(),
             description="Traducción de texto de amplia cobertura multilingüe (Meta AI), corre en CPU o GPU.",
+        ))
+
+    def _try_register_easyocr(self) -> None:
+        try:
+            from app.engines.ocr.easyocr_engine import EasyOCREngine
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"No se pudo registrar EasyOCR: {exc}")
+            return
+
+        self.register(EngineMetadata(
+            engine_id="easyocr",
+            display_name="EasyOCR",
+            category=EngineCategory.OCR,
+            factory=lambda: EasyOCREngine(),
+            description="Reconocimiento de texto en pantalla (carteles, subtítulos incrustados, manga/anime), vía PyTorch.",
         ))
 
     # ------------------------------------------------------------------

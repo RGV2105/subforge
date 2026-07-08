@@ -44,7 +44,7 @@ function startBackend(): void {
   backendProcess.on("exit", (code) => console.log(`[backend] terminó con código ${code}`));
 }
 
-async function waitForBackend(maxAttempts = 60, delayMs = 1000): Promise<boolean> {
+async function waitForBackend(maxAttempts = 120, delayMs = 1000): Promise<boolean> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const res = await fetch(BACKEND_HEALTH_URL);

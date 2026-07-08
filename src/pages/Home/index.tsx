@@ -1,46 +1,23 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FolderOpen, FilePlus2, Settings, Boxes } from "lucide-react";
+import { FolderOpen, FilePlus2, Settings, Boxes, ArrowRight } from "lucide-react";
 import { useSystemStore } from "@/store/systemStore";
 import { useProjectStore } from "@/store/projectStore";
 import GpuStatusBadge from "@/components/GpuStatusBadge";
-import EngineCard from "@/components/EngineCard";
 import CreateProjectModal from "@/components/CreateProjectModal";
 import RecentProjectsList from "@/components/RecentProjectsList";
-import { api, subscribeToJob } from "@/utils/api";
 
 export default function Home() {
   const navigate = useNavigate();
   const { backendOnline, gpu, engines, loading, error, refresh } = useSystemStore();
   const { projects, refreshProjects, createProject, deleteProject } = useProjectStore();
 
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [downloadProgress, setDownloadProgress] = useState<{ pct: number; msg: string } | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   useEffect(() => {
     refresh();
     refreshProjects();
   }, [refresh, refreshProjects]);
-
-  async function handleDownload(engineId: string) {
-    setDownloadingId(engineId);
-    setDownloadProgress({ pct: 0, msg: "Iniciando..." });
-    try {
-      const { job_id } = await api.downloadEngine(engineId);
-      const unsubscribe = subscribeToJob(job_id, (data) => {
-        setDownloadProgress({ pct: data.progress, msg: data.message });
-        if (data.status === "completed" || data.status === "error") {
-          unsubscribe();
-          setDownloadingId(null);
-          refresh();
-        }
-      });
-    } catch (err) {
-      console.error(err);
-      setDownloadingId(null);
-    }
-  }
 
   async function handleCreateProject(name: string) {
     const manifest = await createProject(name);
@@ -51,6 +28,8 @@ export default function Home() {
     if (!confirm("¿Eliminar este proyecto? Esta acción no se puede deshacer.")) return;
     await deleteProject(projectId);
   }
+
+  const installedCount = engines.filter((e) => e.status === "ready" || e.status === "loaded").length;
 
   return (
     <div className="min-h-screen bg-surface px-8 py-10">
@@ -110,35 +89,22 @@ export default function Home() {
       </section>
 
       <section>
-        <div className="flex items-center gap-2 mb-4">
-          <Boxes size={18} className="text-slate-400" />
-          <h2 className="text-sm font-semibold text-slate-200">Motores de IA disponibles</h2>
-          <span className="text-xs text-slate-500">
-            ({loading ? "cargando..." : `${engines.length} registrados`})
-          </span>
-        </div>
-
-        {downloadingId && downloadProgress && (
-          <div className="mb-4 rounded-lg border border-accent/40 bg-accent/10 px-4 py-2 text-sm text-slate-200">
-            {downloadProgress.msg} — {Math.round(downloadProgress.pct)}%
+        <button
+          onClick={() => navigate("/models")}
+          className="w-full flex items-center justify-between rounded-xl border border-surface-border bg-surface-raised p-5 hover:border-accent/60 transition-colors text-left"
+        >
+          <div className="flex items-center gap-3">
+            <Boxes size={22} className="text-accent" />
+            <div>
+              <p className="font-medium text-slate-100">Gestor de modelos IA</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {loading ? "cargando..." : `${installedCount} de ${engines.length} motores instalados`}
+                {" — "}descargar, eliminar y probar velocidad
+              </p>
+            </div>
           </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {engines.map((engine) => (
-            <EngineCard
-              key={engine.engine_id}
-              engine={engine}
-              onDownload={handleDownload}
-              downloading={downloadingId === engine.engine_id}
-            />
-          ))}
-          {!loading && engines.length === 0 && (
-            <p className="text-sm text-slate-500 col-span-full">
-              No hay motores registrados todavía. Revisa los logs del backend.
-            </p>
-          )}
-        </div>
+          <ArrowRight size={18} className="text-slate-500" />
+        </button>
       </section>
 
       {showCreateModal && (

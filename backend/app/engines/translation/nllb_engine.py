@@ -127,6 +127,21 @@ class NLLBEngine(TranslationEngine):
     def estimate_resources(self) -> ResourceEstimate:
         return RESOURCE_ESTIMATE
 
+    def get_model_dir(self):
+        return self._model_dir()
+
+    def benchmark(self) -> dict:
+        import time
+
+        start = time.perf_counter()
+        self.translate(["Hola, ¿cómo estás? Esta es una frase de referencia."], source_lang="es", target_lang="en")
+        elapsed = time.perf_counter() - start
+
+        return {
+            "elapsed_seconds": round(elapsed, 2),
+            "detail": f"Tradujo una frase de referencia en {elapsed:.2f}s",
+        }
+
     def supported_languages(self) -> list[str]:
         return sorted(LANGUAGE_CODE_MAP.keys())
 

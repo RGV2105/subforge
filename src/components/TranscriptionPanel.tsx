@@ -30,6 +30,9 @@ export default function TranscriptionPanel({ projectId, video, downloadedModels,
   const [showConfig, setShowConfig] = useState(false);
   const [modelSize, setModelSize] = useState(downloadedModels[0] ?? "small");
   const [language, setLanguage] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [chunkMinutes, setChunkMinutes] = useState(10);
+  const [cpuThreads, setCpuThreads] = useState(0);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ pct: number; msg: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,13 +41,14 @@ export default function TranscriptionPanel({ projectId, video, downloadedModels,
 
   const hasTranscription = video.segment_count > 0;
   const orderedAvailable = MODEL_ORDER.filter((m) => downloadedModels.includes(m));
+  const isLongVideo = (video.duration_seconds ?? 0) > 15 * 60;
 
   async function handleRun() {
     setRunning(true);
     setError(null);
     setProgress({ pct: 0, msg: "Iniciando..." });
     try {
-      const { job_id } = await api.runTranscription(projectId, video.id, modelSize, language || null);
+      const { job_id } = await api.runTranscription(projectId, video.id, modelSize, language || null, chunkMinutes, cpuThreads);
       const unsubscribe = subscribeToJob(job_id, (data) => {
         setProgress({ pct: data.progress, msg: data.message });
         if (data.status === "completed") {
@@ -172,6 +176,47 @@ export default function TranscriptionPanel({ projectId, video, downloadedModels,
               ))}
             </select>
           </div>
+
+          {isLongVideo && (
+            <div>
+              <button
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="text-xs text-slate-500 hover:text-slate-300"
+              >
+                {showAdvanced ? "Ocultar" : "Opciones avanzadas"} (video largo: se procesa por bloques)
+              </button>
+              {showAdvanced && (
+                <div className="mt-1.5 flex gap-2">
+                  <div className="flex-1">
+                    <label className="block text-xs text-slate-600 mb-0.5">Minutos por bloque</label>
+                    <select
+                      value={chunkMinutes}
+                      onChange={(e) => setChunkMinutes(Number(e.target.value))}
+                      className="w-full rounded-md border border-surface-border bg-surface px-2 py-1 text-xs text-slate-200"
+                    >
+                      {[5, 8, 10, 12, 15].map((m) => (
+                        <option key={m} value={m}>{m} min</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-xs text-slate-600 mb-0.5">Hilos de CPU</label>
+                    <select
+                      value={cpuThreads}
+                      onChange={(e) => setCpuThreads(Number(e.target.value))}
+                      className="w-full rounded-md border border-surface-border bg-surface px-2 py-1 text-xs text-slate-200"
+                    >
+                      <option value={0}>Automático</option>
+                      {[2, 4, 6, 8].map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             onClick={handleRun}
             className="rounded-md bg-accent hover:bg-accent-hover px-3 py-1.5 text-xs font-medium text-white transition-colors"

@@ -87,7 +87,7 @@ class FasterWhisperEngine(SpeechEngine):
             on_progress(100, "Descarga completa.")
         logger.info(f"Modelo Whisper '{self.model_size}' descargado en {target_dir}")
 
-    def load(self) -> None:
+    def load(self, cpu_threads: int = 0) -> None:
         if self._loaded:
             return
         try:
@@ -107,11 +107,15 @@ class FasterWhisperEngine(SpeechEngine):
         device = "cuda" if gpu.device == "cuda" else "cpu"
         compute_type = "float16" if device == "cuda" else "int8"
 
-        logger.info(f"Cargando Faster-Whisper '{self.model_size}' en {device} ({compute_type})...")
+        logger.info(
+            f"Cargando Faster-Whisper '{self.model_size}' en {device} ({compute_type}), "
+            f"cpu_threads={'auto' if cpu_threads == 0 else cpu_threads}..."
+        )
         self._model = WhisperModel(
             str(self._model_dir()),
             device=device,
             compute_type=compute_type,
+            cpu_threads=cpu_threads,
         )
         self._loaded = True
         logger.info("Faster-Whisper cargado correctamente.")
@@ -124,6 +128,41 @@ class FasterWhisperEngine(SpeechEngine):
     def estimate_resources(self) -> ResourceEstimate:
         return MODEL_SIZE_INFO[self.model_size]
 
+    def get_model_dir(self):
+        return self._model_dir()
+
+    def benchmark(self) -> dict:
+        """
+        Genera ~3 segundos de silencio (WAV puro, sin depender de FFmpeg)
+        y mide cuánto tarda el motor en "transcribirlo" — no importa que
+        no haya voz real, lo que se mide es el tiempo de inferencia del
+        modelo cargado en el hardware actual.
+        """
+        import tempfile
+        import time
+        import wave
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = tmp.name
+
+        with wave.open(tmp_path, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(16000)
+            wav_file.writeframes(b"\x00\x00" * 16000 * 3)  # 3 segundos de silencio
+
+        try:
+            start = time.perf_counter()
+            self.transcribe(tmp_path, language="en")
+            elapsed = time.perf_counter() - start
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+
+        return {
+            "elapsed_seconds": round(elapsed, 2),
+            "detail": f"Transcribió 3s de audio de referencia en {elapsed:.2f}s",
+        }
+
     # ------------------------------------------------------------------
     # Transcripción
     # ------------------------------------------------------------------
@@ -132,9 +171,10 @@ class FasterWhisperEngine(SpeechEngine):
         audio_path: str,
         language: str | None,
         on_progress: ProgressCallback | None = None,
+        cpu_threads: int = 0,
     ) -> list[dict[str, Any]]:
         if not self._loaded:
-            self.load()
+            self.load(cpu_threads=cpu_threads)
         assert self._model is not None
 
         segments_iter, info = self._model.transcribe(

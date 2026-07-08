@@ -1,5 +1,6 @@
 """
-Servicio de transcripción (Fase 5 del plan).
+Servicio de transcripción (Fase 5 del plan; chunking y persistencia
+incremental añadidos en la Fase 14 "Optimización para videos largos").
 
 Orquesta: tomar el audio ya extraído (Fase 4) de un video del proyecto,
 pasarlo por el motor Faster-Whisper elegido (vía Plugin Registry, Fase 1),
@@ -9,10 +10,21 @@ de datos del proyecto.
 Una nueva transcripción REEMPLAZA los segmentos anteriores de ese video
 (no los acumula) — si el usuario quiere comparar, primero exportaría o
 respaldaría el proyecto (backups, Fase 2).
+
+Para videos largos (más de `CHUNK_THRESHOLD_SECONDS`), el audio se
+divide en bloques de `chunk_minutes` (5-15 min recomendado) antes de
+pasarlo a Faster-Whisper, en vez de procesar el archivo completo de una
+sola vez. Esto acota el pico de memoria del modelo, y cada bloque se
+persiste en la base de datos apenas termina (no se espera a que todos
+los bloques terminen) — así el usuario puede abrir el editor y empezar
+a revisar el principio de una transcripción larga mientras el resto
+todavía se está procesando.
 """
 from __future__ import annotations
 
+import json
 import re
+import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -20,6 +32,7 @@ from app.core.logging import logger
 from app.db.models import Segment, Video
 from app.db.session import get_project_session
 from app.engines.registry import registry
+from app.services import ffmpeg_service
 from app.services.history_service import log_history
 from app.services.project_service import get_project_dir, touch_project
 
@@ -31,6 +44,12 @@ MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
 # ortográfico). Si se pide un idioma fuera de esta lista, se cae a
 # español por defecto en vez de fallar.
 SPELLCHECK_LANGUAGES = {"es", "en", "fr", "de", "pt"}
+
+# Videos más cortos que esto se transcriben de una sola vez — dividir en
+# bloques solo vale la pena a partir de cierta duración (plan v1,
+# sección 14: "procesar fragmentos de 5 a 15 minutos" para videos largos).
+CHUNK_THRESHOLD_SECONDS = 15 * 60
+DEFAULT_CHUNK_MINUTES = 10.0
 
 
 def _segment_to_dict(s: Segment) -> dict:
@@ -45,12 +64,38 @@ def _segment_to_dict(s: Segment) -> dict:
     }
 
 
+def _persist_segments(session, video_id: int, raw_segments: list[dict], offset: float, engine_id: str, starting_index: int) -> None:
+    """Guarda un lote de segmentos ya con sus timestamps corridos por
+    `offset` (el punto donde arranca su bloque dentro del audio
+    completo), y confirma (commit) de inmediato — esto es lo que permite
+    la persistencia incremental bloque por bloque."""
+    for i, seg in enumerate(raw_segments):
+        words = seg.get("words") or []
+        shifted_words = [
+            {**w, "start": w["start"] + offset, "end": w["end"] + offset}
+            for w in words
+        ] if words else []
+
+        session.add(Segment(
+            video_id=video_id,
+            order_index=starting_index + i,
+            start_time=seg["start"] + offset,
+            end_time=seg["end"] + offset,
+            text_original=seg["text"],
+            speech_engine_used=engine_id,
+            words_json=json.dumps(shifted_words) if shifted_words else None,
+        ))
+    session.commit()
+
+
 def transcribe_video(
     project_id: str,
     video_id: int,
     model_size: str,
     language: str | None,
     on_progress: ProgressCallback | None = None,
+    chunk_minutes: float = DEFAULT_CHUNK_MINUTES,
+    cpu_threads: int = 0,
 ) -> dict:
     if model_size not in MODEL_SIZES:
         raise ValueError(f"Tamaño de modelo inválido: '{model_size}'. Opciones: {', '.join(MODEL_SIZES)}")
@@ -80,50 +125,98 @@ def transcribe_video(
                 "Descárgalo desde la sección de motores de IA en Home antes de transcribir."
             )
 
-        if on_progress:
-            on_progress(0, "Cargando modelo...")
-
-        raw_segments = engine.transcribe(
-            video.audio_extracted_path,
-            language=language,
-            on_progress=on_progress,
-        )
+        duration = video.duration_seconds or 0.0
+        use_chunking = duration > CHUNK_THRESHOLD_SECONDS
 
         # Una nueva transcripción reemplaza los segmentos anteriores de
-        # este video (no los acumula).
+        # este video. Se borra UNA vez al principio (no por bloque) para
+        # poder ir insertando los nuevos de forma incremental sin perder
+        # de vista qué es "lo viejo" a mitad de camino.
         session.query(Segment).filter(Segment.video_id == video_id).delete()
+        session.commit()
 
-        for i, seg in enumerate(raw_segments):
-            session.add(Segment(
-                video_id=video_id,
-                order_index=i,
-                start_time=seg["start"],
-                end_time=seg["end"],
-                text_original=seg["text"],
-                speech_engine_used=engine_id,
-            ))
+        detected_language: str | None = None
+        total_segments = 0
 
-        detected_language = getattr(engine, "last_detected_language", None)
+        if not use_chunking:
+            if on_progress:
+                on_progress(0, "Cargando modelo...")
+
+            raw_segments = engine.transcribe(
+                video.audio_extracted_path,
+                language=language,
+                on_progress=on_progress,
+                cpu_threads=cpu_threads,
+            )
+            detected_language = getattr(engine, "last_detected_language", None)
+            _persist_segments(session, video_id, raw_segments, offset=0.0, engine_id=engine_id, starting_index=0)
+            total_segments = len(raw_segments)
+
+        else:
+            chunks_dir = project_dir / "media" / "transcribe_chunks" / str(video_id)
+            if chunks_dir.exists():
+                shutil.rmtree(chunks_dir)
+
+            if on_progress:
+                on_progress(0, f"Dividiendo audio en bloques de {chunk_minutes:.0f} min...")
+
+            chunk_infos = ffmpeg_service.split_audio_into_chunks(
+                video.audio_extracted_path, str(chunks_dir), chunk_minutes=chunk_minutes
+            )
+            total_chunks = len(chunk_infos)
+            logger.info(f"Video {video_id}: transcribiendo en {total_chunks} bloques de {chunk_minutes:.0f} min.")
+
+            for i, chunk in enumerate(chunk_infos):
+                def chunk_progress(pct: float, msg: str, i: int = i, total_chunks: int = total_chunks) -> None:
+                    if on_progress:
+                        overall = (i + pct / 100) / total_chunks * 100
+                        on_progress(overall, f"Bloque {i + 1}/{total_chunks}: {msg}")
+
+                raw_segments = engine.transcribe(
+                    chunk["path"],
+                    language=language,
+                    on_progress=chunk_progress,
+                    cpu_threads=cpu_threads,
+                )
+
+                if language is None:
+                    detected_language = getattr(engine, "last_detected_language", None) or detected_language
+
+                # Persistencia incremental: este bloque queda guardado
+                # apenas termina, sin esperar a los bloques siguientes.
+                _persist_segments(
+                    session, video_id, raw_segments,
+                    offset=chunk["start_offset"], engine_id=engine_id, starting_index=total_segments,
+                )
+                total_segments += len(raw_segments)
+
+            shutil.rmtree(chunks_dir, ignore_errors=True)
+
         if language is None and detected_language:
             video.detected_language = detected_language
-
         session.commit()
         touch_project(project_id)
 
         logger.info(
             f"Transcripción completada para video {video_id} en '{project_id}': "
-            f"{len(raw_segments)} segmentos, idioma={detected_language or language}"
+            f"{total_segments} segmentos, idioma={detected_language or language}"
+            + (f", {chunk_minutes:.0f} min/bloque" if use_chunking else "")
         )
         log_history(
             session, "transcription_run",
-            f"Transcripción con modelo '{model_size}': {len(raw_segments)} segmentos "
-            f"(idioma {detected_language or language or 'autodetectado'})."
+            f"Transcripción con modelo '{model_size}': {total_segments} segmentos "
+            f"(idioma {detected_language or language or 'autodetectado'})"
+            + (f", procesado en bloques de {chunk_minutes:.0f} min." if use_chunking else ".")
         )
 
+        if on_progress:
+            on_progress(100, "Transcripción completa.")
+
         return {
-            "segment_count": len(raw_segments),
+            "segment_count": total_segments,
             "detected_language": detected_language,
             "model_size": model_size,
+            "chunked": use_chunking,
         }
     finally:
         session.close()
@@ -189,6 +282,11 @@ def save_segments(project_id: str, video_id: int, segments: list[dict]) -> dict:
                 if row.text_original != s["text_original"]:
                     row.is_manually_edited = True
                     row.translation_dirty = True
+                    # El texto cambió: los timestamps por palabra
+                    # originales ya no corresponden a este texto. El
+                    # generador de subtítulos (Fase 9) cae a división
+                    # proporcional por caracteres para esta línea.
+                    row.words_json = None
                 # Si el usuario edita la traducción a mano en el editor
                 # bilingüe, esa corrección es autoritativa: ya no hace
                 # falta re-traducir esa línea.

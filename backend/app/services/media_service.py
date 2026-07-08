@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.core.logging import logger
-from app.db.models import Segment, Video
+from app.db.models import OcrDetection, Segment, Video
 from app.db.session import get_project_session
 from app.services import ffmpeg_service
 from app.services.project_service import get_project_dir, touch_project
@@ -84,6 +84,7 @@ def _video_to_dict(session: Session, video: Video, size_bytes: int | None, has_t
         .filter(Segment.video_id == video.id, Segment.text_translated.isnot(None))
         .count()
     )
+    ocr_detection_count = session.query(OcrDetection).filter(OcrDetection.video_id == video.id).count()
     return {
         "id": video.id,
         "filename": video.filename,
@@ -102,6 +103,7 @@ def _video_to_dict(session: Session, video: Video, size_bytes: int | None, has_t
         "segment_count": segment_count,
         "translation_target_language": video.translation_target_language,
         "translated_segment_count": translated_count,
+        "ocr_detection_count": ocr_detection_count,
     }
 
 
@@ -176,6 +178,29 @@ def get_thumbnail_path(project_id: str, video_id: int) -> Path:
     if not thumbnail_path.exists():
         raise FileNotFoundError(f"No hay miniatura para el video {video_id}")
     return thumbnail_path
+
+
+def get_video_file_path(project_id: str, video_id: int) -> Path:
+    """Usado por la Fase 10 (Vista previa) para servir el video directo
+    al elemento <video> del frontend. Se sirve el archivo ORIGINAL (no
+    una copia) vía HTTP con soporte de Range (FileResponse de Starlette
+    lo maneja automáticamente) — así el navegador puede buscar cualquier
+    punto del video sin tener que descargarlo/cargarlo completo, algo
+    esencial para películas de 2+ horas."""
+    project_dir = get_project_dir(project_id)
+    session = get_project_session(project_dir)
+    try:
+        video = session.get(Video, video_id)
+        if video is None:
+            raise FileNotFoundError(f"Video no encontrado: {video_id}")
+        path = Path(video.original_path)
+        if not path.exists():
+            raise FileNotFoundError(
+                f"El archivo original ya no está en esa ubicación: {video.original_path}."
+            )
+        return path
+    finally:
+        session.close()
 
 
 def delete_video(project_id: str, video_id: int) -> None:

@@ -97,6 +97,26 @@ class AIEngine(ABC):
             return EngineStatus.READY
         return EngineStatus.NOT_DOWNLOADED
 
+    def get_model_dir(self):
+        """
+        Carpeta en disco donde este motor guarda sus pesos, si aplica.
+        Usado por el Gestor de modelos IA (Fase 13) para calcular el
+        espacio REAL ocupado (en vez de solo la estimación estática de
+        `estimate_resources()`) y para poder eliminarlo. `None` si el
+        motor no gestiona una carpeta propia.
+        """
+        return None
+
+    def benchmark(self) -> dict:
+        """
+        Corre una inferencia mínima de referencia y devuelve el tiempo
+        que tardó, para que el Gestor de modelos IA pueda mostrar
+        "Probar velocidad" con un número real medido en el hardware del
+        usuario, en vez de solo la estimación textual ("rápido"/"lento").
+        Cada motor concreto implementa la suya; por defecto, no soportado.
+        """
+        raise NotImplementedError(f"El motor '{self.engine_id}' no implementa benchmark().")
+
 
 class SpeechEngine(AIEngine):
     """Motores de voz a texto (transcripción)."""
@@ -168,3 +188,25 @@ class EngineMetadata:
     category: EngineCategory
     factory: Callable[[], AIEngine]
     description: str = ""
+
+
+def get_dir_size_bytes(path) -> int:
+    """
+    Tamaño real en disco de una carpeta (recursivo), usado por el
+    Gestor de modelos IA (Fase 13) para mostrar el espacio REAL que
+    ocupa un modelo ya descargado, en vez de solo la estimación estática
+    de `estimate_resources()`.
+    """
+    from pathlib import Path as _Path
+
+    p = _Path(path) if path else None
+    if p is None or not p.exists():
+        return 0
+    total = 0
+    for f in p.rglob("*"):
+        if f.is_file():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
